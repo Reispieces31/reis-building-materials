@@ -413,6 +413,7 @@
   .inv2-totals tr:nth-child(odd) td{background:#f6fbff;}
   .inv2-totals tr:nth-child(even) td{background:#e3f0fc;}
   .inv2-totals tr.inv2-grand td{font-weight:700;color:#111;}
+  .inv2-totals tr.inv2-note td{font-size:11px;font-weight:400;color:#555;text-align:right;padding:6px 8px 0;border:0;height:auto;width:auto;}
   .inv2-totals-cell{width:250px;}
   @media screen{
     .inv2-compact{font-size:11.5px;}
@@ -700,6 +701,10 @@
                 <option value="custom">Custom due date…</option>
               </select>
               <input type="date" id="custom-due-date-input" onchange="setCustomDueDate(this.value)" style="padding:6px 8px;border:1px solid var(--line);font-size:13px;display:none;">
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap;">
+              <input type="checkbox" id="card-toggle" onchange="toggleCardPay(this.checked)" style="width:16px;height:16px;accent-color:var(--rust);cursor:pointer;">
+              <label for="card-toggle" style="font-size:13.5px;color:var(--steel);cursor:pointer;">Customer is paying by credit card (adds <span id="card-rate-label">3</span>% card fee)</label>
             </div>
           </div>
         </div>
@@ -999,6 +1004,19 @@ let discountEnabled = false;
 let discountType = 'percent'; // 'percent' or 'flat'
 let discountValue = 0;
 let paymentTerms = 'due_on_receipt';
+const CARD_FEE_RATE = 3; // percent. NJ law: a card surcharge may not exceed what the card processor costs you.
+let cardPay = false;
+function cardFeeFor(afterDiscount, taxAmount){
+  return cardPay ? Math.round((afterDiscount + taxAmount) * CARD_FEE_RATE) / 100 : 0;
+}
+function toggleCardPay(on){
+  cardPay = !!on;
+  updateQuotePreview();
+}
+function syncCardToggle(){
+  const el = document.getElementById('card-toggle');
+  if(el) el.checked = cardPay;
+}
 let customDueDate = '';
 
 /* ============================================================
@@ -1860,7 +1878,8 @@ function updateQuotePreview(){
   const discountAmount = computeDiscountAmount(subtotal);
   const afterDiscount = subtotal - discountAmount;
   const taxAmount = taxEnabled ? afterDiscount * (taxRatePercent / 100) : 0;
-  const grandTotal = afterDiscount + taxAmount;
+  const cardFee = cardFeeFor(afterDiscount, taxAmount);
+  const grandTotal = afterDiscount + taxAmount + cardFee;
   const dueInfo = computeDueDate(new Date().toISOString());
 
   const previewQuote = {
@@ -1875,6 +1894,8 @@ function updateQuotePreview(){
     discount_value: discountValue,
     discount_amount: discountAmount,
     payment_terms: paymentTerms,
+    card_fee_rate: cardPay ? CARD_FEE_RATE : null,
+    card_fee_amount: cardFee,
     due_date: dueInfo.date,
     paid: false,
     total: grandTotal
@@ -1915,7 +1936,8 @@ function buildQuoteSummaryText(){
   const discountAmount = computeDiscountAmount(subtotal);
   const afterDiscount = subtotal - discountAmount;
   const taxAmount = taxEnabled ? afterDiscount * (taxRatePercent / 100) : 0;
-  const grandTotal = afterDiscount + taxAmount;
+  const cardFee = cardFeeFor(afterDiscount, taxAmount);
+  const grandTotal = afterDiscount + taxAmount + cardFee;
   const dueInfo = computeDueDate(new Date().toISOString());
 
   let text = 'Reis Building Materials — Quote ' + currentQuoteNumber() + '\n';
@@ -1936,7 +1958,13 @@ function buildQuoteSummaryText(){
     if(taxEnabled){
       text += 'NJ Sales Tax (' + taxRatePercent + '%): $' + taxAmount.toFixed(2) + '\n';
     }
+    if(cardFee > 0){
+      text += 'Credit card fee (' + CARD_FEE_RATE + '%): $' + cardFee.toFixed(2) + '\n';
+    }
     text += 'Total: $' + grandTotal.toFixed(2) + '\n';
+    if(!cardPay){
+      text += '(Paying by credit card adds a ' + CARD_FEE_RATE + '% card fee.)\n';
+    }
   }
   return text;
 }
@@ -1993,7 +2021,8 @@ async function saveCurrentQuote(){
   const discountAmount = computeDiscountAmount(subtotal);
   const afterDiscount = subtotal - discountAmount;
   const taxAmount = taxEnabled ? afterDiscount * (taxRatePercent / 100) : 0;
-  const total = afterDiscount + taxAmount;
+  const cardFee = cardFeeFor(afterDiscount, taxAmount);
+  const total = afterDiscount + taxAmount + cardFee;
   const taxRateToSave = taxEnabled ? taxRatePercent : null;
   const discountTypeToSave = discountEnabled && discountAmount > 0 ? discountType : null;
   const discountValueToSave = discountEnabled && discountAmount > 0 ? discountValue : null;
@@ -2002,7 +2031,7 @@ async function saveCurrentQuote(){
     const existing = quotes.find(q=>q.id===editingQuoteId);
     if(existing){
       const dueInfo = computeDueDate(existing.date);
-      const ok = await updateQuote(editingQuoteId, { customer, contact, job, address, rows, total, tax_rate: taxRateToSave, tax_amount: taxAmount, discount_type: discountTypeToSave, discount_value: discountValueToSave, discount_amount: discountAmount, payment_terms: paymentTerms, due_date: dueInfo.date });
+      const ok = await updateQuote(editingQuoteId, { customer, contact, job, address, rows, total, tax_rate: taxRateToSave, tax_amount: taxAmount, discount_type: discountTypeToSave, discount_value: discountValueToSave, discount_amount: discountAmount, payment_terms: paymentTerms, card_fee_rate: cardPay ? CARD_FEE_RATE : null, card_fee_amount: cardFee, due_date: dueInfo.date });
       if(!ok) return;
       existing.customer = customer;
       existing.contact = contact;
@@ -2016,6 +2045,8 @@ async function saveCurrentQuote(){
       existing.discount_value = discountValueToSave;
       existing.discount_amount = discountAmount;
       existing.payment_terms = paymentTerms;
+      existing.card_fee_rate = cardPay ? CARD_FEE_RATE : null;
+      existing.card_fee_amount = cardFee;
       existing.due_date = dueInfo.date;
       renderHistory();
       showToast('Updated quote '+existing.number+'.');
@@ -2031,7 +2062,7 @@ async function saveCurrentQuote(){
       customer, contact, job, address,
       rows, total, paid: false, tax_rate: taxRateToSave, tax_amount: taxAmount,
       discount_type: discountTypeToSave, discount_value: discountValueToSave, discount_amount: discountAmount,
-      payment_terms: paymentTerms, due_date: dueInfo.date
+      payment_terms: paymentTerms, card_fee_rate: cardPay ? CARD_FEE_RATE : null, card_fee_amount: cardFee, due_date: dueInfo.date
     });
     if(!newRow) return;
     quotes.push(newRow);
@@ -2062,6 +2093,7 @@ async function saveCurrentQuote(){
   paymentTerms = 'due_on_receipt';
   customDueDate = '';
   document.getElementById('payment-terms-input').value = 'due_on_receipt';
+  cardPay = false; syncCardToggle();
   document.getElementById('custom-due-date-input').value = '';
   document.getElementById('custom-due-date-input').style.display = 'none';
 }
@@ -2270,6 +2302,9 @@ function viewQuote(id){
   if(quote.tax_rate != null){
     html += `<div class="vq-total"><span>NJ Sales Tax (${quote.tax_rate}%)</span><span>$${(quote.tax_amount||0).toFixed(2)}</span></div>`;
   }
+  if(quote.card_fee_rate != null && Number(quote.card_fee_rate) > 0){
+    html += `<div class="vq-total"><span>Credit card fee (${quote.card_fee_rate}%)</span><span>$${(quote.card_fee_amount||0).toFixed(2)}</span></div>`;
+  }
   html += `<div class="vq-total" style="font-weight:700;border-top:2px solid var(--charcoal);padding-top:8px;"><span>Total</span><span>$${quote.total.toFixed(2)}</span></div>`;
 
   document.getElementById('view-quote-content').innerHTML = html;
@@ -2336,8 +2371,16 @@ function invTotalsHtml(quote){
     lines.push(['Tax Rate:', quote.tax_rate + '%']);
     lines.push(['Sales Tax:', invMoney(quote.tax_amount || 0)]);
   }
+  const feeOn = quote.card_fee_rate != null && Number(quote.card_fee_rate) > 0;
+  if(feeOn) lines.push(['Credit Card Fee (' + quote.card_fee_rate + '%):', invMoney(quote.card_fee_amount || 0)]);
   lines.push(['Total:', invMoney(quote.total), true]);
-  return lines.map(l => '<tr' + (l[2] ? ' class="inv2-grand"' : '') + '><td>' + escapeHtml(l[0]) + '</td><td>' + escapeHtml(l[1]) + '</td></tr>').join('');
+  let out = lines.map(l => '<tr' + (l[2] ? ' class="inv2-grand"' : '') + '><td>' + escapeHtml(l[0]) + '</td><td>' + escapeHtml(l[1]) + '</td></tr>').join('');
+  if(!feeOn){
+    const base = Number(quote.total) || 0;
+    const fee = Math.round(base * CARD_FEE_RATE) / 100;
+    out += '<tr class="inv2-note"><td colspan="2">Paying by credit card? ' + CARD_FEE_RATE + '% card fee applies: ' + escapeHtml(invMoney(base + fee)) + ' total.</td></tr>';
+  }
+  return out;
 }
 
 // One builder for the whole invoice document: the live preview and "Print invoice" both use it, so they always match.
@@ -2375,6 +2418,7 @@ function invoiceDocHtml(quote){
       '<div><b>Phone:</b> 732-221-1925</div>' +
       '<div><b>Website:</b> reisbuildingmaterials.com</div>' +
       '<div><b>Hours:</b> Daily, by appointment</div>' +
+      '<div><b>Payment:</b> Cash, check, or credit card (Square). ' + CARD_FEE_RATE + '% fee on card payments.</div>' +
     '</td>' +
     '<td class="inv2-totals-cell"><table class="inv2-totals"><tbody>' + invTotalsHtml(quote) + '</tbody></table></td>' +
   '</tr></table>';
@@ -2443,6 +2487,7 @@ function editQuote(id){
   paymentTerms = quote.payment_terms || 'due_on_receipt';
   customDueDate = (paymentTerms === 'custom' && quote.due_date) ? quote.due_date.slice(0,10) : '';
   document.getElementById('payment-terms-input').value = paymentTerms;
+  cardPay = quote.card_fee_rate != null && Number(quote.card_fee_rate) > 0; syncCardToggle();
   document.getElementById('custom-due-date-input').value = customDueDate;
   document.getElementById('custom-due-date-input').style.display = (paymentTerms === 'custom') ? 'inline-block' : 'none';
 
@@ -2504,6 +2549,7 @@ function duplicateQuote(id){
   paymentTerms = quote.payment_terms || 'due_on_receipt';
   customDueDate = (paymentTerms === 'custom' && quote.due_date) ? quote.due_date.slice(0,10) : '';
   document.getElementById('payment-terms-input').value = paymentTerms;
+  cardPay = quote.card_fee_rate != null && Number(quote.card_fee_rate) > 0; syncCardToggle();
   document.getElementById('custom-due-date-input').value = customDueDate;
   document.getElementById('custom-due-date-input').style.display = (paymentTerms === 'custom') ? 'inline-block' : 'none';
 
@@ -2581,6 +2627,7 @@ function cancelEditQuote(){
   paymentTerms = 'due_on_receipt';
   customDueDate = '';
   document.getElementById('payment-terms-input').value = 'due_on_receipt';
+  cardPay = false; syncCardToggle();
   document.getElementById('custom-due-date-input').value = '';
   document.getElementById('custom-due-date-input').style.display = 'none';
   updateQuotePreview();
