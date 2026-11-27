@@ -1020,14 +1020,32 @@
     renderQrLines();
   };
 
-  window.qrSetLineInv = function(key, invId){
+  window.qrSetLineInv = async function(key, invId){
     const l = qrLines.find(l=>l.key===key);
-    if(l) l.invId = invId;
+    if(l){
+      l.invId = invId;
+      const item = invId ? (await loadInventory()).find(i=>i.id===invId) : null;
+      if(item && l.qty > item.qty){ l.qty = Math.max(1, item.qty); renderQrLines(); }
+    }
   };
 
-  window.qrSetLineQty = function(key, val){
+  window.qrSetLineQty = async function(key, val){
     const l = qrLines.find(l=>l.key===key);
-    if(l) l.qty = Math.max(1, parseInt(val)||1);
+    if(!l) return;
+    let q = Math.max(1, parseInt(val)||1);
+    const errEl = document.getElementById('qr-error');
+    if(l.invId){
+      const item = (await loadInventory()).find(i=>i.id===l.invId);
+      if(item && q > item.qty){
+        q = Math.max(1, item.qty);
+        if(errEl) errEl.textContent = 'Only ' + item.qty + ' of ' + item.name + ' available. We set it to the most we have.';
+        l.qty = q;
+        renderQrLines();
+        return;
+      }
+    }
+    if(errEl) errEl.textContent = '';
+    l.qty = q;
   };
 
   async function renderQrLines(){
@@ -1042,9 +1060,9 @@
       <div class="qr-line-row">
         <select onchange="qrSetLineInv('${l.key}', this.value)">
           <option value="">Select an item…</option>
-          ${grouped.map(g => `<optgroup label="${escapeHtml(g.category)}">${g.items.map(i=>`<option value="${i.id}" ${i.id===l.invId?'selected':''}>${escapeHtml(i.name)} (${escapeHtml(i.sku)})</option>`).join('')}</optgroup>`).join('')}
+          ${grouped.map(g => `<optgroup label="${escapeHtml(g.category)}">${g.items.map(i=>`<option value="${i.id}" ${i.id===l.invId?'selected':''}>${escapeHtml(i.name)} (${escapeHtml(i.sku)}) — ${i.qty} in stock</option>`).join('')}</optgroup>`).join('')}
         </select>
-        <input type="number" min="1" step="1" value="${l.qty}" onchange="qrSetLineQty('${l.key}', this.value)">
+        <input type="number" min="1" step="1" ${(() => { const it = inventory.find(i=>i.id===l.invId); return it ? 'max="'+it.qty+'"' : ''; })()} value="${l.qty}" onchange="qrSetLineQty('${l.key}', this.value)">
         <button type="button" class="qr-remove-line" onclick="qrRemoveLine('${l.key}')" aria-label="Remove item">&times;</button>
       </div>
     `).join('');
@@ -1167,7 +1185,7 @@
     if(invReady) return invReady;
     invReady = Promise.resolve(sb.from('inventory').select('*').order('created_at', {ascending:true})).then(function(r){
       if(r.error) throw r.error;
-      inventory = (r.data || []).filter(function(i){ return i.qty > 0; });
+      inventory = (r.data || []).filter(function(i){ return i.qty > 0 && onHandPacks(i) >= 1; });
       return inventory;
     });
     return invReady;
@@ -1201,7 +1219,7 @@
           (meta ? '<div class="qx-item-meta">' + meta + '</div>' : '') +
           '<div class="qx-item-price">' + esc(priceText(it)) + '</div>' +
           '<div class="qx-item-stock">' + esc(onHandText(it)) + '</div>' +
-          '<div class="qx-item-warn"' + (n > onHandPacks(it) ? '' : ' hidden') + '>More than we have on hand right now. We\u2019ll confirm timing.</div>' +
+          '<div class="qx-item-warn"' + (n > onHandPacks(it) ? '' : ' hidden') + '>That\u2019s all we have on hand right now.</div>' +
         '</div>' +
         '<div class="qx-item-qty">' +
           '<div class="qx-stepper">' +
@@ -1256,9 +1274,22 @@
   }
 
   function setQty(id, n){
-    n = Math.max(0, Math.min(9999, parseInt(n, 10) || 0));
+    var capItem = itemById(id);
+    var maxN = capItem ? onHandPacks(capItem) : 9999;
+    var wanted = parseInt(n, 10) || 0;
+    var capped = wanted > maxN;
+    n = Math.max(0, Math.min(maxN, wanted));
     if(n > 0) sel[id] = n; else delete sel[id];
     syncRow(id);
+    if(capped){
+      var rowEl = $('qx-modal-list').querySelector('[data-id="' + id + '"]');
+      if(rowEl){
+        var w = rowEl.querySelector('.qx-item-warn');
+        w.textContent = 'Only ' + maxN + ' ' + unitWord(capItem, maxN) + ' available. We set it to the most we have.';
+        w.hidden = false;
+        var inpEl = rowEl.querySelector('input'); if(inpEl) inpEl.value = n;
+      }
+    }
     updateDone();
     renderAll();
   }
